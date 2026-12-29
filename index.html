@@ -546,6 +546,7 @@ let notesGG     = {}   // GG-side: gg_notes, yane_notes, action_to_take
 let notesCl     = {}   // Client-side: emily_notes, new_rma_num
 let contacts    = []
 let activeIdx   = null
+let activeRec   = null   // the receipt open in the panel — saves target this, never a row number
 let pollTimer   = null
 let currentUser = null
 let isAdmin     = false
@@ -704,7 +705,7 @@ function noteCell(txt) {
 }
 
 async function saveNotes(idx) {
-  const r = allRecords[idx] ?? records[idx]
+  const r = activeRec ?? allRecords[idx] ?? records[idx]
   const stamp = { updated_at: new Date().toISOString(), updated_by: currentUser?.email ?? '' }
   try {
     if (isAdmin) {
@@ -735,24 +736,24 @@ async function saveNotes(idx) {
 }
 // ---------------------------------------------------------------------------
 
-async function upsertFlag(receiverId, referenceNum, poNum, patch) {
+// Throws when the database refuses the write, so callers never report a save that did not happen.
+async function upsertFlag(receiverId, referenceNum, poNum, patch, rec) {
   const ex = flags[receiverId]
-  if (ex) {
-    const { data } = await sb.from('receipts_flags').update(patch).eq('id', ex.id).select().single()
-    if (data) flags[receiverId] = { ...ex, ...data }
-  } else {
-    const { data } = await sb.from('receipts_flags')
-      .insert({ receiver_id: receiverId, reference_num: referenceNum, po_num: poNum, ...patch })
-      .select().single()
-    if (data) flags[receiverId] = data
-  }
+  const { data, error } = ex
+    ? await sb.from('receipts_flags').update(patch).eq('id', ex.id).select().single()
+    : await sb.from('receipts_flags')
+        .upsert({ receiver_id: receiverId, reference_num: referenceNum, po_num: poNum, ...patch }, { onConflict: 'receiver_id' })
+        .select().single()
+  if (error) throw error
+  if (!data) throw new Error('database returned no row')
+  flags[receiverId] = { ...(ex ?? {}), ...data }
 
   // If a discrepancy type is being set, snapshot receipt into flagged_receipts
   // This ensures the record stays visible even after being closed in Extensiv
   if (patch.discrepancy_type) {
-    const r = allRecords.find(rec => rec.receiverId === receiverId)
+    const r = rec ?? allRecords.find(x => x.receiverId === receiverId)
     if (r) {
-      await sb.from('flagged_receipts').upsert({
+      const { error: snapErr } = await sb.from('flagged_receipts').upsert({
         receiver_id:        receiverId,
         reference_num:      r.referenceNum,
         po_num:             r.poNum,
@@ -763,6 +764,7 @@ async function upsertFlag(receiverId, referenceNum, poNum, patch) {
         on_hold:            r.onHold,
         skus:               r.skus,
       }, { onConflict: 'receiver_id' })
+      if (snapErr) throw snapErr
     }
   }
 
@@ -1216,9 +1218,12 @@ function updateMetrics() {
 
 // ─── DRAWER ───────────────────────────────────────────────────────────────────
 async function showDrawer(idx) {
-  if (activeIdx === idx) { closeDrawer(); return }
-  activeIdx = idx
   const r = allRecords[idx] ?? records[idx]
+  if (!r) return
+  if (activeRec && activeRec.receiverId === r.receiverId) { closeDrawer(); return }
+  activeIdx = idx
+  activeRec = r
+  let updated = r
   // Highlight active row
   document.querySelectorAll('#tbl tr').forEach(tr => tr.classList.remove('row-active'))
   const rows = document.querySelectorAll('#tbl tr')
@@ -1250,15 +1255,17 @@ async function showDrawer(idx) {
       if (detail) {
         // Keep allRecords authoritative so rows past page 1 and Extensiv search results resolve correctly
         const merged = { ...r, ...detail, _detailLoaded: true }
-        allRecords[idx] = merged
-        const ri = records.indexOf(r); if (ri > -1) records[ri] = merged
+        const ai = allRecords.findIndex(x => x.receiverId === r.receiverId); if (ai > -1) allRecords[ai] = merged
+        const ri = records.findIndex(x => x.receiverId === r.receiverId); if (ri > -1) records[ri] = merged
+        updated = merged
       }
     } catch(e) {
       console.error('Detail fetch error:', e)
     }
   }
 
-  const updated = allRecords[idx] ?? records[idx]
+  if (activeRec !== r) return   // another receipt was opened (or panel closed) while this one loaded
+  activeRec = updated
   const f = getFlag(updated), d = f.discrepancy_type ?? ''
   const lineRows = (updated.lines??[]).map(l=>`
     <tr>
@@ -1556,18 +1563,19 @@ function getItemRows() {
     expQty:    row.querySelector('.item-expqty')?.value || '',
     rcvQty:    row.querySelector('.item-rcvqty')?.value || '',
     note:      row.querySelector('.item-note')?.value?.trim() || '',
-  })).filter(r => r.sku || r.upc)
+  })).filter(r => r.sku || r.upc || r.condition)
 }
 
 function closeDrawer() {
   activeIdx = null
+  activeRec = null
   document.getElementById('side-panel').classList.remove('open')
   document.getElementById('sp-body').innerHTML = ''
   document.querySelectorAll('#tbl tr').forEach(tr => tr.classList.remove('row-active'))
 }
 
 async function saveFlag(idx) {
-  const r      = allRecords[idx] ?? records[idx]
+  const r      = activeRec ?? allRecords[idx] ?? records[idx]
   const type   = document.getElementById('d-type').value
   let status   = document.getElementById('d-status').value
   const notes  = document.getElementById('d-notes').value          // admin free-text only — no machine dump
@@ -1587,6 +1595,9 @@ async function saveFlag(idx) {
   const primaryType = type || first.condition || null
   if (primaryType && status === 'Open') status = 'Flagged'
 
+  if (!primaryType && (status !== 'Open' || items.length)) { toast('Pick a discrepancy type before saving', 'warn'); return false }
+
+  try {
   await upsertFlag(r.receiverId, r.referenceNum, r.poNum, {
     discrepancy_type: primaryType,
     dash_status:      status,
@@ -1598,13 +1609,19 @@ async function saveFlag(idx) {
     item_desc:        first.desc ?? null,
     expected_qty:     first.expQty ?? null,
     received_qty:     first.rcvQty ?? null,
-  })
-  toast('Flag saved')
+  }, r)
+  } catch(e) {
+    console.error('saveFlag:', e)
+    toast('Flag NOT saved: ' + (e.message || e), 'err')
+    return false
+  }
+  toast(primaryType ? `Flag saved — ${primaryType}` : 'Saved — no discrepancy type set')
   updateMetrics(); render()
+  return true
 }
 async function saveAndNotify(idx) {
-  await saveFlag(idx)
-  const r     = allRecords[idx] ?? records[idx]
+  const r     = activeRec ?? allRecords[idx] ?? records[idx]
+  if (!await saveFlag(idx)) return   // never email the client about a flag that did not save
   const f     = getFlag(r)
   const type  = f.discrepancy_type || 'Discrepancy'
   const req943= f.request_943
@@ -1671,10 +1688,12 @@ async function saveAndNotify(idx) {
   window.open(mailtoLink, '_blank')
 
   // Update status to Notified
-  await upsertFlag(r.receiverId, r.referenceNum, r.poNum, {
-    dash_status: 'Notified',
-    notified_at: new Date().toISOString()
-  })
+  try {
+    await upsertFlag(r.receiverId, r.referenceNum, r.poNum, {
+      dash_status: 'Notified',
+      notified_at: new Date().toISOString()
+    })
+  } catch(e) { toast('Email drafted, but status was NOT updated: ' + (e.message || e), 'err'); return }
 
   let logMsg = `${r.referenceNum} — ${type}`
   if (req943) logMsg += ' — 943 requested'
@@ -1685,13 +1704,15 @@ async function saveAndNotify(idx) {
 }
 
 async function resolveAndRemove(idx) {
-  const r = allRecords[idx] ?? records[idx]
+  const r = activeRec ?? allRecords[idx] ?? records[idx]
   if (!confirm(`Remove ${r.referenceNum} from dashboard? This will clear the flag and remove it permanently.`)) return
   // Clear the flag
+  try {
   await upsertFlag(r.receiverId, r.referenceNum, r.poNum, {
     discrepancy_type: null, dash_status: 'Resolved', notes: '',
     request_943: false, extra_sku: null, expected_qty: null, received_qty: null,
   })
+  } catch(e) { toast('Flag NOT cleared: ' + (e.message || e), 'err'); return }
   // Remove from cache
   await fetch(
     `${SUPA_URL}/rest/v1/receivers_cache?receiver_id=eq.${r.receiverId}`,
@@ -1701,20 +1722,22 @@ async function resolveAndRemove(idx) {
     }
   )
   // Remove from local arrays
-  const ai = allRecords.indexOf(r)
+  const ai = allRecords.findIndex(x => x.receiverId === r.receiverId)
   if (ai > -1) allRecords.splice(ai, 1)
-  const ri = records.indexOf(r)
+  const ri = records.findIndex(x => x.receiverId === r.receiverId)
   if (ri > -1) records.splice(ri, 1)
   toast(`${r.referenceNum} resolved and removed`)
   closeDrawer(); updateMetrics(); render(); renderPagination()
 }
 
 async function clearFlag(idx) {
-  const r = allRecords[idx] ?? records[idx]
+  const r = activeRec ?? allRecords[idx] ?? records[idx]
+  try {
   await upsertFlag(r.receiverId, r.referenceNum, r.poNum, {
     discrepancy_type:null, dash_status:'Open', notes:'',
     request_943:false, extra_sku:null, expected_qty:null, received_qty:null,
   })
+  } catch(e) { toast('Flag NOT cleared: ' + (e.message || e), 'err'); return }
   toast('Flag cleared')
   closeDrawer(); updateMetrics(); render()
 }
