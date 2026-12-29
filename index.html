@@ -1436,7 +1436,7 @@ async function showDrawer(idx) {
       saved.forEach((it, i) => itemContainer.appendChild(
         buildItemRow(i, it.sku||'', it.upc||'', it.desc||'', it.expQty??'', it.rcvQty??'', it.condition||'', it.note||'')))
     } else {
-      itemContainer.appendChild(buildItemRow(0, f.extra_sku||'', f.upc||'', f.item_desc||'', f.expected_qty||'', f.received_qty||'', d, ''))
+      itemContainer.appendChild(buildItemRow(0, f.extra_sku||'', f.upc||'', f.item_desc||'', f.expected_qty??'', f.received_qty??'', d, ''))
     }
   }
 }
@@ -1490,7 +1490,7 @@ function renderIssueBlock(it, flagReq943) {
 // ---------------------------------------------------------------------------
 
 function buildItemRow(idx, sku, upc, desc, expQty, rcvQty, condition, note) {
-  sku = sku || ''; upc = upc || ''; desc = desc || ''; expQty = expQty || ''; rcvQty = rcvQty || ''; note = note || '';
+  sku = sku || ''; upc = upc || ''; desc = desc || ''; expQty = expQty ?? ''; rcvQty = rcvQty ?? ''; note = note || '';
   const typeEl = document.getElementById('d-type')
   condition = condition || (typeEl ? typeEl.value : '') || ''
   const delta = expQty !== '' && rcvQty !== '' ? parseFloat(rcvQty) - parseFloat(expQty) : ''
