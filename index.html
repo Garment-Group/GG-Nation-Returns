@@ -642,8 +642,8 @@ async function bootApp(user) {
   loadFlags().catch(e => console.warn('flags:', e))
   loadNotes().catch(e => console.warn('notes:', e))
   loadContacts().catch(e => console.warn('contacts:', e))
-  await loadReceivers()
-  startPoll()
+  // Not awaited: bootApp runs inside onAuthStateChange, and awaiting a signed-in query there hangs the page
+  loadReceivers().then(startPoll)
 }
 
 // ─── PANEL TOGGLE ─────────────────────────────────────────────────────────────
@@ -894,20 +894,16 @@ let sortDir     = 'desc'
 
 async function loadReceivers() {
   try {
-    // Read directly from Supabase REST API — no edge function, no cold start
-    // Fetch open records + any flagged records (even if closed in Extensiv)
-    // Fetch open receipts from cache AND flagged closed receipts in parallel
-    const [cacheRes, flaggedRes] = await Promise.all([
-      fetch(`${SUPA_URL}/rest/v1/receivers_cache?select=*&order=arrival_date.desc`, {
-        headers: { 'apikey': SUPA_ANON, 'Authorization': `Bearer ${SUPA_ANON}` }
-      }),
-      fetch(`${SUPA_URL}/rest/v1/flagged_receipts?select=*&order=arrival_date.desc`, {
-        headers: { 'apikey': SUPA_ANON, 'Authorization': `Bearer ${SUPA_ANON}` }
-      })
-    ])
-    if (!cacheRes.ok) throw new Error(`Cache read failed: ${cacheRes.status}`)
-    const cached  = await cacheRes.json()
-    const flagged = flaggedRes.ok ? await flaggedRes.json() : []
+    // Read as the signed-in user — the public key alone must never return order data.
+    // Open records from the cache, plus flagged records that are closed in Extensiv.
+    const byArrival = (x, y) => (y.arrival_date ?? '9999').localeCompare(x.arrival_date ?? '9999')
+    const cacheRes  = await fetchAllRows('receivers_cache')
+    if (cacheRes.error) throw new Error(`Could not load receipts: ${cacheRes.error.message}. Try signing out and back in.`)
+    if (!cacheRes.data.length) throw new Error('No receipts came back for this sign-in. Try signing out and back in.')
+    const flaggedRes = await fetchAllRows('flagged_receipts')
+    if (flaggedRes.error) console.warn('flagged_receipts:', flaggedRes.error.message)
+    const cached  = cacheRes.data.sort(byArrival)
+    const flagged = (flaggedRes.data ?? []).sort(byArrival)
 
     const openRecords = (cached ?? []).map(r => ({
       receiverId:        r.receiver_id,
@@ -1713,14 +1709,9 @@ async function resolveAndRemove(idx) {
     request_943: false, extra_sku: null, expected_qty: null, received_qty: null,
   })
   } catch(e) { toast('Flag NOT cleared: ' + (e.message || e), 'err'); return }
-  // Remove from cache
-  await fetch(
-    `${SUPA_URL}/rest/v1/receivers_cache?receiver_id=eq.${r.receiverId}`,
-    {
-      method: 'DELETE',
-      headers: { 'apikey': SUPA_ANON, 'Authorization': `Bearer ${SUPA_ANON}` }
-    }
-  )
+  // Remove from cache (as the signed-in user)
+  const { error: delErr } = await sb.from('receivers_cache').delete().eq('receiver_id', r.receiverId)
+  if (delErr) { toast('Flag cleared, but the receipt was NOT removed: ' + delErr.message, 'err'); updateMetrics(); render(); return }
   // Remove from local arrays
   const ai = allRecords.findIndex(x => x.receiverId === r.receiverId)
   if (ai > -1) allRecords.splice(ai, 1)
