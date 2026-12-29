@@ -653,9 +653,21 @@ function togglePanel() {
 }
 
 // ─── SUPABASE ─────────────────────────────────────────────────────────────────
+// Supabase returns at most 1,000 rows per request — read the whole table in pages.
+async function fetchAllRows(table) {
+  const size = 1000, all = []
+  for (let from = 0; ; ) {
+    const { data, error } = await sb.from(table).select('*').order('receiver_id').range(from, from + size - 1)
+    if (error) return { data: null, error }
+    if (!data?.length) return { data: all, error: null }
+    all.push(...data)
+    from += data.length
+  }
+}
+
 async function loadFlags() {
   try {
-    const { data, error } = await sb.from('receipts_flags').select('*')
+    const { data, error } = await fetchAllRows('receipts_flags')
     if (error) { console.warn('loadFlags error:', error.message); return }
     flags = {}
     ;(data ?? []).forEach(f => { flags[f.receiver_id] = f })
@@ -669,12 +681,12 @@ async function loadFlags() {
 // --- Collaboration notes ----------------------------------------------------
 async function loadNotes() {
   try {
-    const { data, error } = await sb.from('receipt_notes_gg').select('*')
+    const { data, error } = await fetchAllRows('receipt_notes_gg')
     if (error) console.warn('loadNotes gg:', error.message)
     else { notesGG = {}; (data ?? []).forEach(n => { notesGG[n.receiver_id] = n }) }
   } catch(e) { console.warn('loadNotes gg exception:', e.message) }
   try {
-    const { data, error } = await sb.from('receipt_notes_client').select('*')
+    const { data, error } = await fetchAllRows('receipt_notes_client')
     if (error) console.warn('loadNotes client:', error.message)
     else { notesCl = {}; (data ?? []).forEach(n => { notesCl[n.receiver_id] = n }) }
   } catch(e) { console.warn('loadNotes client exception:', e.message) }
