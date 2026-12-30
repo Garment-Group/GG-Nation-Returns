@@ -347,7 +347,6 @@ input::placeholder,textarea::placeholder{color:var(--text3)}
 .rv-err{font-size:13px;color:var(--red);min-height:18px}
 .rv-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .rv-row .btn{font-size:14px;padding:11px 18px;border-radius:9px}
-.rv-ask{padding:14px 16px;border-radius:11px;background:var(--accent-l);display:flex;flex-direction:column;gap:10px;font-size:14px}
 #rv [hidden]{display:none!important}
 .rv-mode{display:flex;flex-direction:column;gap:14px}
 .rv-meta{display:grid;grid-template-columns:64px minmax(0,1fr);gap:5px 12px;font-size:14px}
@@ -356,6 +355,7 @@ input::placeholder,textarea::placeholder{color:var(--text3)}
 .rv-sugg{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .rv-sugg:empty{display:none}
 #rv-frame{width:100%;height:min(320px,34vh);border:1px solid var(--border);border-radius:11px;background:#EDF0F4}
+.rv-failbox{padding:14px 16px;border-radius:12px;background:#FFE9E6;color:#8E1B11;font-size:15px;display:flex;flex-direction:column;gap:3px;overflow-wrap:anywhere}
 .rv-why{font-size:13px;color:var(--text2)}
 /* ═══ FACELIFT ═══ */
 :root{
@@ -760,28 +760,16 @@ input::placeholder,textarea::placeholder{color:#6B7588}
       <dl class="rv-meta"><dt>Replies</dt><dd id="rv-a-reply"></dd><dt>Subject</dt><dd id="rv-a-subj"></dd></dl>
       <iframe id="rv-frame" title="Email preview" sandbox=""></iframe>
     </div>
-    <div class="rv-mode" id="rv-manual" hidden>
-    <div class="rv-why" id="rv-why"></div>
-    <label class="rv-f">To<input type="text" id="rv-to" autocomplete="off"></label>
-    <label class="rv-f">Subject<input type="text" id="rv-subj" autocomplete="off"></label>
-    <label class="rv-f">Message<textarea id="rv-body"></textarea></label>
-    <div class="rv-ask" id="rv-ask" hidden>
-      <span id="rv-ask-txt">Did you send it from Outlook?</span>
+    <div class="rv-mode" id="rv-fail" hidden>
+      <div class="rv-failbox"><strong>The email can't be sent right now</strong><span id="rv-why"></span></div>
       <div class="rv-row">
-        <button type="button" class="btn btn-accent" id="rv-yes" onclick="reviewSent()">Yes, mark as notified</button>
-        <button type="button" class="btn" onclick="reviewClose()">Not yet</button>
+        <button type="button" class="btn btn-accent" onclick="reviewRetry()">Try again</button>
+        <button type="button" class="btn" onclick="reviewClose()">Close</button>
       </div>
-    </div>
-    <div class="rv-row">
-      <button type="button" class="btn btn-accent" id="rv-open" onclick="reviewOpenMail()">Open in Outlook</button>
-      <button type="button" class="btn" onclick="reviewCopy()">Copy message</button>
-      <button type="button" class="btn" onclick="reviewClose()">Cancel</button>
-    </div>
     </div>
     <div class="rv-err" id="rv-err" role="alert"></div>
     <div class="rv-row" id="rv-auto-btns" hidden>
       <button type="button" class="btn btn-accent" id="rv-send" onclick="reviewSend()">Send to Nation</button>
-      <button type="button" class="btn" id="rv-alt" onclick="reviewManual('')" hidden>Use Outlook instead</button>
       <button type="button" class="btn" onclick="reviewClose()">Cancel</button>
     </div>
   </div>
@@ -1894,70 +1882,21 @@ async function saveFlag(idx) {
   return true
 }
 async function saveAndNotify(idx, opts = {}) {
-  const r     = activeRec ?? allRecords[idx] ?? records[idx]
-  if (!opts.saved && !await saveFlag(idx)) return   // never email the client about a flag that did not save
-  const f     = getFlag(r)
-  const type  = f.discrepancy_type || 'Discrepancy'
-  const req943= f.request_943
-
-  // Clients only — never our own addresses, even if one is saved as a client
-  const toEmails = contacts
-    .filter(c => (c.role ?? '').toLowerCase() === 'client' && !/@(thegarmentgroup|southkeylogistics)\.com$/i.test((c.email ?? '').trim()))
-    .map(c => c.email).join('; ')
-
-  // Build email subject
-  const reminder = !!opts.reminder
-  const subject = `${reminder ? 'Reminder: ' : ''}Return Discrepancy — ${r.referenceNum} | ${type}`
-
-  // Build email body
-  const notifyItems = normItems(f)
-  let discSummary
-  if (notifyItems.length) {
-    discSummary = notifyItems.map(it => {
-      const exp = it.expQty ?? '?', rcv = it.rcvQty ?? '?'
-      const onRma = !(it.expQty == null || parseFloat(it.expQty) === 0)
-      if (it.condition === 'Extra item')   return `• SKU ${it.sku||'—'} was received but was NOT on the RMA (received ${rcv}, expected ${exp}).`
-      if (it.condition === 'Missing item')  return `• SKU ${it.sku||'—'} was on the RMA but was NOT received (expected ${exp}, received ${rcv}).`
-      if (it.condition === 'Damaged')       return `• SKU ${it.sku||'—'} was received DAMAGED${onRma?'':' (not on the RMA)'} (received ${rcv})${it.note?` — ${it.note}`:''}.`
-      if (it.condition === 'Wrong item')    return `• SKU ${it.sku||'—'} was received but does not match the RMA (expected ${exp}, received ${rcv}).`
-      return `• SKU ${it.sku||'—'}: discrepancy noted.`
-    }).join('\n')
-  } else {
-    discSummary = {
-      'Extra item':   `SKU ${f.extra_sku||'—'} was received but was NOT included on the original RMA. We received ${f.received_qty||'?'} unit(s) but expected ${f.expected_qty||'0'}.`,
-      'Missing item': `SKU ${f.extra_sku||'—'} was listed on the RMA but was NOT received. We expected ${f.expected_qty||'?'} unit(s) but received ${f.received_qty||'0'}.`,
-      'Damaged':      `SKU ${f.extra_sku||'—'} was received in damaged condition. Qty affected: ${f.received_qty||'?'} unit(s).`,
-      'Wrong item':   `SKU ${f.extra_sku||'—'} was received but does not match the RMA. Expected: ${f.expected_qty||'?'} · Received: ${f.received_qty||'?'}.`,
-    }[type] || `A discrepancy was identified during processing of this return.`
+  const r = activeRec ?? allRecords[idx] ?? records[idx]
+  if (!opts.saved) {
+    // An email needs an issue to describe — ask for it before saving anything
+    const sel = document.getElementById('d-type')
+    if (!sel.value && !getItemRows().some(it => it.condition)) {
+      const form = document.getElementById('flag-form-body')
+      if (form && !form.classList.contains('open')) toggleFlagForm()
+      toast('Pick a discrepancy type first, so Nation knows what is wrong', 'warn')
+      sel.scrollIntoView({ block: 'center' }); sel.focus()
+      return
+    }
+    if (!await saveFlag(idx)) return   // never email the client about a flag that did not save
   }
-
-  const lines = [
-    `Hi,`,
-    ``,
-    reminder
-      ? `This is a reminder about a return at Southkey Logistics that is still waiting for your answer. Please review the details below and tell us what to do.`
-      : `We found a discrepancy while processing this return at Southkey Logistics. Please review the details below and take action where needed.`,
-    ``,
-    `WHAT HAPPENED`,
-    `${discSummary}`,
-    ``,
-    ...(req943 ? [`ACTION REQUIRED`, `Please issue a corrected 943 for this receipt at your earliest convenience.`, ``] : []),
-    `RECEIPT DETAILS`,
-    `Reference #: ${r.referenceNum}`,
-    `PO #: ${r.poNum}`,
-    `Receipt Advice #: ${r.receiptAdviceNum || '—'}`,
-    `Receipt Date: ${fmt(r.arrivalDate)}`,
-    `Transaction #: ${r.transactionNum}`,
-    ...(f.upc ? [`UPC: ${f.upc}`] : []),
-    ``,
-    ...(f.notes ? [`NOTES`, f.notes, ``] : []),
-    `View this return on the portal:`,
-    `https://gg-nation-la-return-dashboard.vercel.app`,
-    ``,
-    `Southkey Logistics — Returns & Receiving Team`,
-  ]
-
-  reviewOpen(r, { to: toEmails, subject, body: lines.join('\n'), type, req943, reminder })
+  const f = getFlag(r)
+  reviewOpen(r, { type: f.discrepancy_type, reminder: !!opts.reminder })
 }
 
 // ─── WORK QUEUE (GG only) ─────────────────────────────────────────────────────
@@ -2222,34 +2161,32 @@ async function resolveListed() {
 
 // ─── REVIEW MESSAGE ───────────────────────────────────────────────────────────
 // The notify-discrepancy function builds and sends the email through Resend and marks the
-// return Notified once Resend accepts it. If it isn't available, Outlook is the backup.
+// return Notified once Resend accepts it.
 let reviewing = null
 
 function reviewOpen(r, m) {
-  reviewing = { r, type: m.type, req943: m.req943, reminder: m.reminder }
+  reviewing = { r, type: m.type, reminder: m.reminder }
   document.getElementById('rv-h').textContent = m.reminder ? 'Send a reminder to Nation' : 'Review before it goes to Nation'
   document.getElementById('rv-send').textContent = m.reminder ? 'Send reminder' : 'Send to Nation'
   document.getElementById('rv-sub').textContent = `${r.referenceNum} · ${m.type}. The flag is saved.`
-  document.getElementById('rv-to').value   = m.to
-  document.getElementById('rv-subj').value = m.subject
-  document.getElementById('rv-body').value = m.body
   document.getElementById('rv-err').textContent = ''
-  document.getElementById('rv-ask').hidden = true
   reviewMode('rv-load')
   document.getElementById('rv').showModal()
   reviewPreview()
 }
 
 function reviewMode(id) {
-  ['rv-load', 'rv-auto', 'rv-manual'].forEach(x => { document.getElementById(x).hidden = x !== id })
+  ['rv-load', 'rv-auto', 'rv-fail'].forEach(x => { document.getElementById(x).hidden = x !== id })
   document.getElementById('rv-auto-btns').hidden = id !== 'rv-auto'
 }
 
-function reviewManual(why) {
+function reviewFail(why) {
   document.getElementById('rv-err').textContent = ''
   document.getElementById('rv-why').textContent = why
-  reviewMode('rv-manual')
+  reviewMode('rv-fail')
 }
+
+function reviewRetry() { reviewMode('rv-load'); reviewPreview() }
 
 async function notifyCall(qs, body) {
   const { data: { session } } = await sb.auth.getSession()
@@ -2269,7 +2206,7 @@ async function reviewPreview() {
   catch(e) { p = { ok: false, error: e.message || String(e) } }
   if (reviewing !== mine) return   // closed, or another return was opened
   if (!p.ok || !p.data.ready) {
-    reviewManual(`Automatic sending isn't available (${p.error || 'the Resend key is not set in Supabase'}). You can send this one from Outlook.`)
+    reviewFail(p.error || 'The Resend key is not set in Supabase.')
     return
   }
   document.getElementById('rv-a-to').value     = p.data.to.join(', ')
@@ -2286,7 +2223,6 @@ async function reviewPreview() {
   document.getElementById('rv-a-reply').textContent = p.data.replyTo ?? ''
   document.getElementById('rv-a-subj').textContent = p.data.subject
   document.getElementById('rv-frame').srcdoc = p.data.html
-  document.getElementById('rv-alt').hidden = true
   reviewMode('rv-auto')
   if (mine.reminder && !p.data.reminder)
     document.getElementById('rv-err').textContent = 'This will send the original notice, not a reminder. Update notify-discrepancy in Supabase to send reminders.'
@@ -2323,7 +2259,7 @@ async function reviewSend() {
     const msg = unsure
       ? `Could not confirm that ${r.referenceNum} was sent. Check Emails in Resend before you try again.`
       : `NOT sent: ${p.error || 'unknown error'}`
-    if (reviewing === mine) { err.textContent = msg; document.getElementById('rv-alt').hidden = false }
+    if (reviewing === mine) err.textContent = msg
     else toast(msg, 'err')
     return
   }
@@ -2338,65 +2274,6 @@ async function reviewSend() {
 }
 
 function reviewClose() { document.getElementById('rv').close(); reviewing = null }
-
-function reviewRecipients() {
-  return document.getElementById('rv-to').value.split(/[;,\s]+/).filter(Boolean)
-}
-
-async function reviewCopy() {
-  try {
-    await navigator.clipboard.writeText(document.getElementById('rv-body').value)
-    document.getElementById('rv-ask-txt').textContent = 'Message copied. Did you send it?'
-    document.getElementById('rv-ask').hidden = false
-    return true
-  } catch(e) {
-    document.getElementById('rv-err').textContent = 'Could not copy. Select the message text and press Ctrl+C.'
-    return false
-  }
-}
-
-function openMail(url) { window.location.href = url }
-
-async function reviewOpenMail() {
-  const err = document.getElementById('rv-err')
-  const to  = reviewRecipients()
-  err.textContent = ''
-  if (!to.length || to.some(e => !/^[^@]+@[^@]+\.[^@]+$/.test(e))) { err.textContent = 'Enter at least one valid email address.'; return }
-  const head = `mailto:${to.map(encodeURIComponent).join(';').replace(/%40/g, '@')}?subject=${encodeURIComponent(document.getElementById('rv-subj').value)}`
-  const body = document.getElementById('rv-body').value.replace(/\r?\n/g, '\r\n')
-  let url = `${head}&body=${encodeURIComponent(body)}`, note = 'Did you send it from Outlook?'
-  if (url.length > 1900) {   // Windows cuts long mail links — copy the text instead
-    if (!await reviewCopy()) return
-    url  = head
-    note = 'This message is too long to fill in automatically, so it was copied. Paste it into the email with Ctrl+V. Did you send it?'
-  }
-  document.getElementById('rv-ask-txt').textContent = note
-  document.getElementById('rv-ask').hidden = false
-  openMail(url)
-}
-
-async function reviewSent() {
-  if (!reviewing) return
-  const { r, type, req943 } = reviewing
-  const btn = document.getElementById('rv-yes')
-  btn.disabled = true
-  try {
-    await upsertFlag(r.receiverId, r.referenceNum, r.poNum, {
-      dash_status: 'Notified',
-      notified_at: new Date().toISOString()
-    })
-  } catch(e) {
-    document.getElementById('rv-err').textContent = 'Status was NOT updated: ' + (e.message || e)
-    return
-  } finally { btn.disabled = false }
-  const to = reviewRecipients().join('; ')
-  reviewClose()
-  toast(`${r.referenceNum} marked as notified`)
-  if (activeRec?.receiverId === r.receiverId) closeDrawer()
-  updateMetrics(); render()
-  try { await logNotif(`${esc(r.referenceNum)} — ${type}${req943 ? ' — 943 requested' : ''} · email sent to ${esc(to)}`) }
-  catch(e) { console.warn('log:', e) }
-}
 
 async function resolveAndRemove(idx) {
   const r = activeRec ?? allRecords[idx] ?? records[idx]
