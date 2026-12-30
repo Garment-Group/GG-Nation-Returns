@@ -522,6 +522,26 @@ input::placeholder,textarea::placeholder{color:#6B7588}
 .b-missing{background:#FFF0C7;color:#7A4B00}.b-damaged{background:#FFE0DC;color:#A01F14}
 .b-extra,.b-wrong{background:#EBE3FF;color:#5A2BB8}.b-rts{background:#DDEFFB;color:#0C557F}.b-unk{background:#E4E8EE;color:#38445B}
 
+/* ── USERS & ACCESS ── */
+#u-view{display:none;flex-direction:column;gap:16px}
+#app.u-mode #u-view{display:flex}
+#app.u-mode .metrics,#app.u-mode main>.controls,#app.u-mode .content-wrap,#app.u-mode #admin-panel{display:none!important}
+.u-card{background:#fff;border-radius:16px;padding:20px 22px}
+.u-card h2{font-size:17px;font-weight:600;margin-bottom:12px}
+.u-form{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
+.u-form .form-field{flex:0 1 200px}.u-form .form-field:first-child{flex:1 1 260px}
+.u-form .btn{min-height:42px}
+.u-msg{font-size:14px;margin-top:12px;color:var(--text2)}.u-msg:empty{display:none}
+.u-msg.bad{color:#A01F14}.u-msg.good{color:#0A6457}
+.u-help{font-size:14px;color:var(--text2);margin-top:14px;line-height:1.6}.u-help b{color:var(--text);font-weight:600}
+.u-tbl table{min-width:960px}
+.u-tbl td,.u-tbl tbody th{vertical-align:middle!important}
+.u-tbl tbody tr{cursor:default!important}
+.u-tbl select{padding:8px 10px;border:1px solid var(--border2);border-radius:9px;background:#fff;font-family:var(--sans);font-size:14px;color:var(--text)}
+.u-mail{font-size:14px;font-weight:500;color:var(--text);overflow-wrap:anywhere}
+.u-act{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+.u-off .u-mail{color:var(--text2)}
+
 @media (max-width:1100px){
   .q-wrap,.content-wrap,.ex-wrap{flex-direction:column-reverse;align-items:stretch;gap:14px}
   .side-panel,.side-panel.open,#ex-panel,#ex-panel.open{position:static;margin-left:0;max-height:none}
@@ -564,6 +584,17 @@ input::placeholder,textarea::placeholder{color:#6B7588}
       Magic link sends a one-click login to your email — no password needed
     </p>
   </div>
+  <form class="login-card" id="setup-card" style="display:none" onsubmit="setupSave(event)">
+    <div class="login-logo">
+      <div class="login-mark">RP</div>
+      <div><div class="login-title" id="su-title">Set your password</div><div class="login-sub">Returns Portal</div></div>
+    </div>
+    <div class="field"><label for="su-p1">New password (at least 8 characters)</label><input type="password" id="su-p1" autocomplete="new-password" minlength="8" required></div>
+    <div class="field"><label for="su-p2">Type it again</label><input type="password" id="su-p2" autocomplete="new-password" minlength="8" required></div>
+    <div class="login-err" id="su-err" role="alert"></div>
+    <button class="btn-login" id="su-btn" type="submit">Save and sign in</button>
+    <p style="text-align:center;margin-top:14px"><a href="/" style="font-size:13px;color:var(--text2)">Back to sign in</a></p>
+  </form>
 </div>
 
 <!-- APP -->
@@ -589,6 +620,7 @@ input::placeholder,textarea::placeholder{color:#6B7588}
     <button class="view-tab on" data-view="RECEIPTS" onclick="exSwitch('RECEIPTS')">All receipts</button>
     <button class="view-tab" data-view="RTS" onclick="exSwitch('RTS')">Return to sender <span class="vt-count" id="vt-RTS"></span></button>
     <button class="view-tab" data-view="UNKNOWN" onclick="exSwitch('UNKNOWN')">Unknown packages <span class="vt-count" id="vt-UNKNOWN"></span></button>
+    <button class="view-tab" data-view="USERS" id="tab-users" style="display:none" onclick="exSwitch('USERS')">Users &amp; access</button>
   </nav>
 
   <div class="metrics">
@@ -617,7 +649,7 @@ input::placeholder,textarea::placeholder{color:#6B7588}
     <!-- Admin only collapsible panel -->
     <div class="panel" id="admin-panel" style="display:none">
       <button class="panel-toggle" onclick="togglePanel()">
-        <span class="panel-title">Client access &amp; notifications <span class="admin-tag">Admin only</span></span>
+        <span class="panel-title">Email contacts &amp; notifications <span class="admin-tag">Admin only</span></span>
         <span class="panel-chevron" id="panel-chevron">▾</span>
       </button>
       <div class="panel-body" id="panel-body">
@@ -625,12 +657,6 @@ input::placeholder,textarea::placeholder{color:#6B7588}
           <button class="btn btn-sm" onclick="sendEOD()">Send EOD summary</button>
         </div>
         <div class="contacts" id="contact-list"></div>
-        <div class="invite-row">
-          <input type="email" id="inv-email" placeholder="client@email.com">
-          <select id="inv-role"><option value="client">Client (read-only)</option><option value="admin">Admin (full access)</option></select>
-          <button class="btn btn-sm btn-accent" onclick="inviteUser()">✉ Send invite</button>
-        </div>
-        <div id="invite-msg" style="font-size:12px;margin-top:8px;display:none"></div>
         <div class="notif-log-title">Notification log</div>
         <div id="log-body"><div class="log-item"><span class="log-dot p"></span><span>Connecting…</span></div></div>
       </div>
@@ -723,6 +749,22 @@ input::placeholder,textarea::placeholder{color:#6B7588}
       </div>
     </div>
 
+    <!-- Users & access (admins only) -->
+    <div id="u-view">
+      <div class="q-top"><h1>Users &amp; access</h1></div>
+      <form class="u-card" onsubmit="userInvite(event)">
+        <h2>Invite someone</h2>
+        <div class="u-form">
+          <div class="form-field"><label for="u-email">Email</label><input type="email" id="u-email" placeholder="name@company.com" autocomplete="off" required oninput="userRoleOptions()"></div>
+          <div class="form-field"><label for="u-role">Role</label><select id="u-role"><option value="client">Client</option></select></div>
+          <button class="btn btn-accent" id="u-send" type="submit">Send invite</button>
+        </div>
+        <div class="u-msg" id="u-msg" role="status"></div>
+        <p class="u-help"><b>Admin</b> does everything, including this page. <b>GG Staff</b> flags, resolves and notifies. <b>Client</b> views returns, adds notes and marks packages resolved.</p>
+      </form>
+      <div class="q-tbl u-tbl" id="u-body"><div class="q-empty">Loading…</div></div>
+    </div>
+
   </main>
 </div>
 
@@ -784,6 +826,13 @@ const SUPA_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIs
 const FUNC_URL  = `${SUPA_URL}/functions/v1/extensiv-proxy`
 // ─────────────────────────────────────────────────────────────────────────────
 
+// Invite and password links open the portal with #setup=<token>. The token is only
+// used when the person presses the button, so email link scanners can't spend it.
+const setupHash = new URLSearchParams(location.hash.slice(1))
+const setupToken = setupHash.get('setup')
+const setupType  = setupHash.get('type') === 'invite' ? 'invite' : 'recovery'
+let   setupVerified = false
+
 const { createClient } = supabase
 const sb = createClient(SUPA_URL, SUPA_ANON)
 
@@ -797,7 +846,8 @@ let activeIdx   = null
 let activeRec   = null   // the receipt open in the panel — saves target this, never a row number
 let pollTimer   = null
 let currentUser = null
-let isAdmin     = false
+let isAdmin     = false   // GG side (Admin or GG Staff)
+let myRole      = null    // from portal_users: admin, staff or client
 let panelOpen   = false
 
 // ─── LOADING STEPS ────────────────────────────────────────────────────────────
@@ -815,7 +865,7 @@ async function doLogin() {
   btn.disabled = true; btn.textContent = 'Signing in…'
   const { data, error } = await sb.auth.signInWithPassword({ email, password: pass })
   btn.disabled = false; btn.textContent = 'Sign in'
-  if (error) { err.textContent = error.message; err.style.display = 'block'; return }
+  if (error) { err.textContent = /banned/i.test(error.message) ? ACCESS_OFF : error.message; err.style.display = 'block'; return }
   await bootApp(data.user)
 }
 
@@ -862,6 +912,7 @@ async function sendMagicLink() {
 }
 
 sb.auth.onAuthStateChange(async (event, session) => {
+  if (setupToken) return   // setting a password: the page reloads into the portal when it's saved
   if (session?.user && !currentUser) await bootApp(session.user)
 })
 
@@ -874,7 +925,7 @@ async function bootApp(user) {
   document.getElementById('login-screen').style.display = 'none'
   document.getElementById('app').style.display = 'flex'
   document.getElementById('user-email').textContent    = user.email
-  document.getElementById('user-role-tag').textContent = isAdmin ? 'Admin' : 'Viewer'
+  document.getElementById('user-role-tag').textContent = ''
   if (isAdmin) {
     const adminPanel = document.getElementById('admin-panel')
     const notifyBtn  = document.getElementById('btn-notify-all')
@@ -894,6 +945,149 @@ async function bootApp(user) {
   loadContacts().catch(e => console.warn('contacts:', e))
   // Not awaited: bootApp runs inside onAuthStateChange, and awaiting a signed-in query there hangs the page
   loadReceivers().then(startPoll)
+  setTimeout(loadMyRole, 0)   // outside the auth callback, for the same reason
+}
+
+// ─── ROLES ───────────────────────────────────────────────────────────────────
+const ROLE_NAME  = { admin: 'Admin', staff: 'GG Staff', client: 'Client' }
+const ACCESS_OFF = 'This account has no access to the portal. Ask an admin to turn it on.'
+
+async function loadMyRole() {
+  const { data, error } = await sb.from('portal_users').select('role, active').eq('user_id', currentUser.id).maybeSingle()
+  if (error) { console.warn('loadMyRole:', error.message); return }
+  if (!data?.active) {
+    if (pollTimer) clearInterval(pollTimer)
+    await sb.auth.signOut()
+    try { sessionStorage.setItem('rp-off', '1') } catch(e) {}
+    location.reload()
+    return
+  }
+  myRole = data.role
+  document.getElementById('user-role-tag').textContent = ROLE_NAME[myRole] ?? myRole
+  document.getElementById('tab-users').style.display = myRole === 'admin' ? '' : 'none'
+}
+
+// ─── SET PASSWORD (from an emailed link) ─────────────────────────────────────
+function showSetup() {
+  document.querySelector('#login-screen .login-card').style.display = 'none'
+  document.getElementById('setup-card').style.display = ''
+  document.getElementById('su-title').textContent = setupType === 'invite' ? 'Welcome. Set your password' : 'Set your password'
+  hideLoad()
+  document.getElementById('su-p1').focus()
+}
+
+async function setupSave(ev) {
+  ev.preventDefault()
+  const p1  = document.getElementById('su-p1').value, p2 = document.getElementById('su-p2').value
+  const err = document.getElementById('su-err'), btn = document.getElementById('su-btn')
+  const fail = m => { err.textContent = m; err.style.display = 'block'; btn.disabled = false; btn.textContent = 'Save and sign in' }
+  err.style.display = 'none'
+  if (p1.length < 8) return fail('Use at least 8 characters.')
+  if (p1 !== p2) return fail("The two passwords don't match.")
+  btn.disabled = true; btn.textContent = 'Saving…'
+  try {
+    if (!setupVerified) {   // the link works once, so don't use it again if only the password was refused
+      const { error } = await sb.auth.verifyOtp({ token_hash: setupToken, type: setupType })
+      if (error) return fail(/expired|invalid/i.test(error.message)
+        ? 'This link has expired or was already used. Ask an admin to send a new one.' : error.message)
+      setupVerified = true
+    }
+    const { error } = await sb.auth.updateUser({ password: p1 })
+    if (error) return fail(error.message)
+    history.replaceState(null, '', location.pathname)
+    location.reload()
+  } catch(e) { fail(e.message || 'Could not save. Try again.') }
+}
+
+// ─── USERS & ACCESS (admins) ─────────────────────────────────────────────────
+// The manage-users edge function checks the caller's role on every request.
+const OWN_DOMAINS = ['@thegarmentgroup.com', '@southkeylogistics.com']
+const isCompany   = e => OWN_DOMAINS.some(d => e.endsWith(d))
+let users = []
+
+async function usersCall(body) {
+  try {
+    const { data: { session } } = await sb.auth.getSession()
+    const res = await fetch(`${SUPA_URL}/functions/v1/manage-users`, {
+      method: 'POST',
+      headers: { 'apikey': SUPA_ANON, 'Authorization': `Bearer ${session?.access_token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    })
+    const data = await res.json().catch(() => ({}))
+    return { ok: res.ok, data, error: res.ok ? '' : (data.error || data.message || `HTTP ${res.status}`) }
+  } catch(e) { return { ok: false, data: {}, error: e.message || String(e) } }
+}
+
+async function usersLoad() {
+  const r = await usersCall({ action: 'list' })
+  if (!r.ok) {
+    document.getElementById('u-body').innerHTML = `<div class="q-empty"><strong>Could not load users</strong>${esc(r.error)}<div><button class="btn" onclick="usersLoad()">Try again</button></div></div>`
+    return
+  }
+  users = r.data.users ?? []
+  usersRender()
+}
+
+function usersRender() {
+  const roleCell = u => u.me || !isCompany(u.email)
+    ? ROLE_NAME[u.role] ?? esc(u.role)
+    : `<select aria-label="Role for ${esc(u.email)}" onchange="userRole('${esc(u.userId)}', this)">${['admin','staff'].map(r =>
+        `<option value="${r}" ${u.role === r ? 'selected' : ''}>${ROLE_NAME[r]}</option>`).join('')}</select>`
+  const status = u => !u.active ? '<span class="badge b-unk">Access off</span>'
+    : u.pending ? '<span class="badge b-missing">Invited</span>' : '<span class="badge b-done">Active</span>'
+  const acts = u => u.me ? '' : !u.active
+    ? `<button class="btn" onclick="userActive('${esc(u.userId)}', true, this)">Turn on</button>`
+    : `<button class="btn" onclick="userResend('${esc(u.userId)}', this)">${u.pending ? 'Resend invite' : 'Send password link'}</button>
+       <button class="btn btn-danger" onclick="userActive('${esc(u.userId)}', false, this)">Turn off</button>`
+  document.getElementById('u-body').innerHTML = `<table>
+    <thead><tr><th>Person</th><th style="width:150px">Role</th><th style="width:120px">Status</th><th style="width:140px">Last sign-in</th><th style="width:290px"></th></tr></thead>
+    <tbody>${users.map(u => `<tr class="${u.active ? '' : 'u-off'}">
+      <th scope="row"><div class="u-mail">${esc(u.email)}${u.me ? ' (you)' : ''}</div>${u.invitedBy ? `<div class="q-sub">Invited by ${esc(u.invitedBy)}</div>` : ''}</th>
+      <td>${roleCell(u)}</td><td>${status(u)}</td>
+      <td>${u.lastSignIn ? new Date(u.lastSignIn).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'Never'}</td>
+      <td><div class="u-act">${acts(u)}</div></td></tr>`).join('')}</tbody></table>`
+}
+
+// Company addresses can be Admin or GG Staff. Everyone else is a Client.
+function userRoleOptions() {
+  const own = isCompany(document.getElementById('u-email').value.trim().toLowerCase())
+  const sel = document.getElementById('u-role')
+  if (own === (sel.options.length > 1)) return
+  sel.innerHTML = own ? '<option value="staff">GG Staff</option><option value="admin">Admin</option>' : '<option value="client">Client</option>'
+}
+
+async function userInvite(ev) {
+  ev.preventDefault()
+  userRoleOptions()
+  const input = document.getElementById('u-email'), msg = document.getElementById('u-msg'), btn = document.getElementById('u-send')
+  const email = input.value.trim().toLowerCase(), role = document.getElementById('u-role').value
+  const say = (cls, t) => { msg.className = 'u-msg ' + cls; msg.textContent = t }
+  if (!isCompany(email) && !email.endsWith('@nation.la') &&
+      !confirm(`${email} isn't a Nation.LA address. They will be able to see all of Nation's returns. Invite them anyway?`)) return
+  btn.disabled = true; btn.textContent = 'Sending…'; say('', '')
+  const r = await usersCall({ action: 'invite', email, role })
+  btn.disabled = false; btn.textContent = 'Send invite'
+  if (!r.ok) { say('bad', r.error); return }
+  if (r.data.emailed) say('good', `Invite sent to ${email}.`)
+  else say('bad', `${email} was added, but the email didn't go out (${r.data.emailError}). Press Resend invite in the list.`)
+  input.value = ''; userRoleOptions()
+  usersLoad()
+}
+
+async function userAct(btn, body, done) {
+  if (btn) btn.disabled = true
+  const r = await usersCall(body)
+  if (btn) btn.disabled = false
+  toast(r.ok ? done : r.error, r.ok ? 'ok' : 'err')
+  await usersLoad()   // always show what is really saved
+}
+const userById = id => users.find(u => u.userId === id)
+function userResend(id, btn) { const u = userById(id); return userAct(btn, { action: 'resend', userId: id }, `Link sent to ${u.email}`) }
+function userRole(id, sel)   { const u = userById(id); return userAct(sel, { action: 'role', userId: id, role: sel.value }, `${u.email} is now ${ROLE_NAME[sel.value]}`) }
+function userActive(id, active, btn) {
+  const u = userById(id)
+  if (!active && !confirm(`Turn off access for ${u.email}? They won't be able to sign in. Their notes and history stay.`)) return
+  return userAct(btn, { action: 'active', userId: id, active }, `Access turned ${active ? 'on' : 'off'} for ${u.email}`)
 }
 
 // ─── PANEL TOGGLE ─────────────────────────────────────────────────────────────
@@ -1035,84 +1229,6 @@ async function loadContacts() {
   } catch(e) {
     console.warn('loadContacts exception:', e.message)
   }
-}
-
-async function inviteUser() {
-  const email   = document.getElementById('inv-email').value.trim()
-  const role    = document.getElementById('inv-role').value
-  const msgEl   = document.getElementById('invite-msg')
-  const roleLabel = role === 'admin' ? 'Admin' : 'Client'
-
-  if (!email || !email.includes('@')) {
-    msgEl.style.display = 'block'
-    msgEl.style.color   = 'var(--red)'
-    msgEl.textContent   = 'Please enter a valid email address.'
-    return
-  }
-
-  msgEl.style.display = 'block'
-  msgEl.style.color   = 'var(--text2)'
-  msgEl.textContent   = 'Sending invite…'
-
-  // Send invite via Supabase Admin API through edge function
-  const { data: { session } } = await sb.auth.getSession()
-
-  try {
-    // Use Supabase admin invite
-    const res = await fetch(`${SUPA_URL}/auth/v1/invite`, {
-      method: 'POST',
-      headers: {
-        'apikey': SUPA_ANON,
-        'Authorization': `Bearer ${session?.access_token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        email,
-        data: { role }  // sets user_metadata.role on signup
-      })
-    })
-
-    if (!res.ok) {
-      const err = await res.json()
-      throw new Error(err.message || err.msg || 'Invite failed')
-    }
-
-    // Add to contacts list
-    const { data: contact } = await sb.from('contacts')
-      .upsert({ name: email.split('@')[0], email, role: roleLabel }, { onConflict: 'email' })
-      .select().single()
-
-    if (contact) {
-      contacts.push(contact)
-      renderContacts()
-    }
-
-    await logNotif(`Invite sent to ${email} (${roleLabel})`)
-    msgEl.style.color   = 'var(--green)'
-    msgEl.textContent   = `✓ Invite sent to ${email} — they'll get an email to set their password.`
-    document.getElementById('inv-email').value = ''
-    toast(`Invite sent to ${email}`)
-
-    setTimeout(() => { msgEl.style.display = 'none' }, 5000)
-
-  } catch(e) {
-    msgEl.style.color   = 'var(--red)'
-    msgEl.textContent   = `Error: ${e.message}`
-    console.error(e)
-  }
-}
-
-async function addContact() {
-  const email = document.getElementById('inv-email').value.trim()
-  const role  = document.getElementById('inv-role').value
-  if (!email || !email.includes('@')) { toast('Enter a valid email', 'warn'); return }
-  const { data, error } = await sb.from('contacts').insert({ name: email.split('@')[0], email, role }).select().single()
-  if (error) { toast('Could not add contact', 'err'); return }
-  contacts.push(data)
-  renderContacts()
-  await logNotif(`Access granted to ${email} (${role})`)
-  toast(`Contact added: ${email}`)
-  document.getElementById('inv-email').value = ''
 }
 
 function renderContacts() {
@@ -2458,10 +2574,12 @@ function exSwitch(view) {
   exTab = view
   qPlacePanels(view === 'QUEUE')
   document.getElementById('app').classList.toggle('q-mode', view === 'QUEUE')
+  document.getElementById('app').classList.toggle('u-mode', view === 'USERS')
   document.querySelectorAll('.view-tab').forEach(b => b.classList.toggle('on', b.dataset.view === view))
   document.getElementById('app').classList.toggle('ex-mode', view === 'RTS' || view === 'UNKNOWN')
   if (view === 'RECEIPTS') { exClose(); return }
   if (view === 'QUEUE') { exClose(); exLoad(false); return }
+  if (view === 'USERS') { exClose(); usersLoad(); return }
   exStatus = ''; exSel = null
   document.getElementById('ex-q').value = ''
   document.getElementById('ex-ch').value = ''
@@ -2496,7 +2614,7 @@ function exFiltered() {
 
 function exRender() {
   renderQueue()
-  if (exTab === 'RECEIPTS' || exTab === 'QUEUE') return
+  if (exTab === 'RECEIPTS' || exTab === 'QUEUE' || exTab === 'USERS') return
   const rts = exTab === 'RTS'
   document.getElementById('ex-ch').style.display = rts ? '' : 'none'
   const nb = document.getElementById('ex-new')
@@ -2760,12 +2878,20 @@ function exClose() {
 // Pending counts on the tabs once signed in. Separate listener — bootApp untouched.
 // setTimeout keeps the Supabase query out of the auth callback (avoids auth-lock deadlock).
 sb.auth.onAuthStateChange((event, session) => {
+  if (setupToken) return
   if (session?.user && !exLoaded) setTimeout(() => exLoad(false), 0)
 })
 
 sb.auth.getSession().then(({data:{session}}) => {
+  if (setupToken) { showSetup(); return }
   if (!session) {
     hideLoad()  // no session = show login immediately
+    try {
+      if (sessionStorage.getItem('rp-off')) {
+        sessionStorage.removeItem('rp-off')
+        const e = document.getElementById('l-err'); e.textContent = ACCESS_OFF; e.style.display = 'block'
+      }
+    } catch(e) {}
   }
   // if session exists, onAuthStateChange will fire bootApp
 })
