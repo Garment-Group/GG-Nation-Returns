@@ -1901,13 +1901,13 @@ async function saveAndNotify(idx, opts = {}) {
 
 // ─── WORK QUEUE (GG only) ─────────────────────────────────────────────────────
 // Who has the next step. Built only from data the portal already saves:
-//   confirm = flagged and closed in Extensiv, nobody has confirmed it is resolved yet
-//   done    = confirmed resolved, or a package marked Client Done
+//   confirm = closed in Extensiv, or a package GG finished that nobody has ticked as resolved yet
+//   done    = confirmed resolved (packages are stored as 'Client Done'; GG or the client can set it)
 let qLane = 'gg', qType = '', qReady = false
 const Q_LANES = {
   gg:      { label: 'GG to do',          sub: 'Notify, or act on an answer', turn: 'GG has the next step' },
   nation:  { label: 'Waiting on Nation', sub: 'Asked, no answer yet',        turn: 'Waiting on Nation' },
-  confirm: { label: 'Confirm resolved',  sub: 'Closed in Extensiv',          turn: 'Closed in Extensiv' },
+  confirm: { label: 'Confirm resolved',  sub: 'Finished, needs a final check', turn: 'Closed in Extensiv' },
   done:    { label: 'Resolved',          sub: 'Kept for look-up',            turn: 'Resolved' },
 }
 const Q_TYPES = [['', 'All types'], ['Missing item', 'Missing'], ['Damaged', 'Damaged'], ['Extra item', 'Not on RMA'],
@@ -1967,11 +1967,11 @@ function qRows() {
             f.extra_sku, f.notes, ng.gg_notes, ng.yane_notes, ng.action_to_take, nc.emily_notes, nc.new_rma_num] })
   })
   exRows.forEach(x => {
-    const lane = x.status === 'Client Done' ? 'done' : x.status === 'GG Done' ? 'nation' : x.client_notes ? 'gg' : 'nation'
+    const lane = x.status === 'Client Done' ? 'done' : x.status === 'GG Done' ? 'confirm' : x.client_notes ? 'gg' : 'nation'
     const items = (Array.isArray(x.items) ? x.items : []).map(i => i.sku).join(', ')
     rows.push({ kind: 'x', id: x.id, lane, type: x.type, ref: x.tracking || 'No tracking',
       sub: [x.channel, x.order_ref].filter(Boolean).join(', ') || x.customer_name || '', line: x.gg_notes || items || x.client_notes || '',
-      next: lane === 'done' ? 'Nothing left to do' : x.status === 'GG Done' ? 'Nation to mark it done' : lane === 'gg' ? "Follow Nation's instructions" : 'Nation to tell us what to do',
+      next: lane === 'done' ? 'Nothing left to do' : lane === 'confirm' ? 'Confirm it is resolved' : lane === 'gg' ? "Follow Nation's instructions" : 'Nation to tell us what to do',
       age: qDays(x.created_at),
       hay: [x.tracking, exNoSpace(x.tracking_raw), x.order_ref, x.customer_name, x.ra_num, items, x.gg_notes, x.client_notes, x.resolution] })
   })
@@ -2022,7 +2022,7 @@ function renderQueue() {
         <th scope="row"><button type="button" class="q-ref">${esc(x.ref)}</button><div class="q-sub">${esc(x.sub)}</div></th>
         <td><span class="badge ${Q_CHIP[x.type] ?? 'b-open'}">${esc(Q_NAME[x.type] ?? x.type)}</span>${x.req943 && x.type !== '943' ? ' <span class="badge b-943">943</span>' : ''}<div class="q-line">${esc(x.line.length > 140 ? x.line.slice(0, 140) + '…' : x.line)}</div></td>
         <td>${x.lane === 'confirm'
-          ? `<label class="q-tick" onclick="event.stopPropagation()"><input type="checkbox" onchange="setResolved(${Number(x.id)}, true, this)"> Resolved</label>`
+          ? `<label class="q-tick" onclick="event.stopPropagation()"><input type="checkbox" onchange="${x.kind === 'x' ? 'exSetDone' : 'setResolved'}(${Number(x.id)}, true, this)"> Resolved</label>`
           : `<div class="q-next">${esc(x.next)}</div>${x.asked ? `<div class="q-sub">Asked ${x.asked}</div>` : ''}${q ? `<div class="q-sub">${Q_LANES[x.lane].label}</div>` : ''}`}</td>
         <td style="text-align:right" class="${x.age >= 5 && x.lane !== 'done' && x.lane !== 'confirm' ? 'q-old' : ''}">${x.age == null ? '—' : x.age + 'd'}</td></tr>`
     }).join('')}</tbody></table>`
@@ -2143,18 +2143,27 @@ async function setResolved(receiverId, yes, box) {
 
 async function resolveListed() {
   const list = qVisible(qRows()).filter(x => x.lane === 'confirm')
-  if (!list.length || !confirm(`Mark ${list.length} closed returns as resolved? You can reopen any of them later.`)) return
+  if (!list.length || !confirm(`Mark ${list.length} as resolved? You can reopen any of them later.`)) return
   let done = 0
-  for (let i = 0; i < list.length; i += 100) {
-    const ids = list.slice(i, i + 100).map(x => flags[x.id]?.id).filter(v => v != null)
+  const packs = list.filter(x => x.kind === 'x').map(x => x.id), rets = list.filter(x => x.kind === 'r')
+  if (packs.length) {
+    const { data, error } = await sb.from('receipt_exceptions')
+      .update({ status: 'Client Done', updated_at: new Date().toISOString(), updated_by: currentUser?.email ?? '' }).in('id', packs).select()
+    if (error) { toast('NOT saved: ' + error.message, 'err'); return }
+    ;(data ?? []).forEach(exReplace)
+    exCounts()
+    done += (data ?? []).length
+  }
+  for (let i = 0; i < rets.length; i += 100) {
+    const ids = rets.slice(i, i + 100).map(x => flags[x.id]?.id).filter(v => v != null)
     const { data, error } = await sb.from('receipts_flags').update({ dash_status: 'Resolved' }).in('id', ids).select()
     if (error) { toast(`Stopped after ${done}: ${error.message}`, 'err'); break }
     ;(data ?? []).forEach(f => { flags[f.receiver_id] = { ...(flags[f.receiver_id] ?? {}), ...f } })
     done += (data ?? []).length
   }
   if (done) {
-    toast(`${done} returns marked as resolved`)
-    logNotif(`${done} closed returns confirmed resolved`).catch(e => console.warn('log:', e))
+    toast(`${done} marked as resolved`)
+    logNotif(`${done} confirmed resolved`).catch(e => console.warn('log:', e))
   }
   updateMetrics(); render()
 }
@@ -2412,6 +2421,7 @@ function checkEOD() {
 // ─── RTS / UNKNOWN PACKAGES (read-only view of receipt_exceptions) ──────────
 let exRows = [], exTab = 'RECEIPTS', exStatus = '', exSel = null, exLoaded = false, exBusy = false
 const EX_ORDER = { 'Pending': 0, 'GG Done': 1, 'Client Done': 2 }
+const exBefore = {}   // status before a tick, so unticking puts it back
 
 async function exLoad(force) {
   if (exBusy || (exLoaded && !force)) { exRender(); return }
@@ -2459,7 +2469,8 @@ function exSwitch(view) {
   exLoad(true)
 }
 
-const exStatusBadge = s => `<span class="badge ${s === 'Pending' ? 'b-flagged' : s === 'GG Done' ? 'b-notified' : 'b-done'}">${esc(s)}</span>`
+const exLabel       = s => s === 'Client Done' ? 'Resolved' : s
+const exStatusBadge = s => `<span class="badge ${s === 'Pending' ? 'b-flagged' : s === 'GG Done' ? 'b-notified' : 'b-done'}">${esc(exLabel(s))}</span>`
 const exChanBadge   = c => c ? `<span class="badge ${c === 'Wholesale' ? 'b-extra' : 'b-open'}">${esc(c)}</span>` : '<span class="ex-dash">—</span>'
 const exCell        = (t, mono) => t ? `<div class="ex-note"${mono ? ' style="font-family:var(--mono)"' : ''} title="${esc(t)}">${esc(t)}</div>` : '<span class="ex-dash">—</span>'
 const exNoSpace     = s => String(s ?? '').replace(/\s+/g, '')
@@ -2494,7 +2505,7 @@ function exRender() {
   const all = exRows.filter(r => r.type === exTab)
   const n = s => all.filter(r => r.status === s).length
   const cards = [['', 'Open', n('Pending') + n('GG Done'), 'c-blue'], ['Pending', 'Pending', n('Pending'), 'c-amber'],
-                 ['GG Done', 'GG done · awaiting client', n('GG Done'), 'c-purple'], ['Client Done', 'Archived · client done', n('Client Done'), 'c-green']]
+                 ['GG Done', 'GG done, to confirm', n('GG Done'), 'c-purple'], ['Client Done', 'Resolved', n('Client Done'), 'c-green']]
   document.getElementById('ex-metrics').innerHTML = cards.map(([k, l, v, c]) =>
     `<button class="ex-metric${exStatus === k ? ' on' : ''}" onclick="exStatus='${k}';exRender()"><div class="metric-val ${c}">${v}</div><div class="metric-lbl">${l}</div></button>`).join('')
 
@@ -2614,10 +2625,10 @@ function exShow(id) {
           : '<span class="ex-dash">No items listed</span>')
   }
 
-  // Status — GG sets any status; client marks Client Done
+  // Status — GG sets any status; the client can mark a package resolved
   const statusHtml = isAdmin
-    ? field('Status', `<select id="exf-status">${['Pending','GG Done','Client Done'].map(s => `<option ${r.status===s?'selected':''}>${s}</option>`).join('')}</select>`)
-    : `<label class="checkbox-row"><input type="checkbox" id="exf-cdone" ${r.status==='Client Done'?'checked':''}> Mark as Client Done</label>`
+    ? field('Status', `<select id="exf-status">${['Pending','GG Done','Client Done'].map(s => `<option value="${s}" ${r.status===s?'selected':''}>${exLabel(s)}</option>`).join('')}</select>`)
+    : `<label class="checkbox-row"><input type="checkbox" id="exf-cdone" ${r.status==='Client Done'?'checked':''}> This package is resolved</label>`
 
   const stamp = isNew ? '' : (r.updated_by && r.updated_by !== 'sheet_import'
     ? `Last updated ${fmt(r.updated_at)} by ${esc(r.updated_by)}`
@@ -2629,8 +2640,9 @@ function exShow(id) {
         <div class="sp-title" style="word-break:break-all">${isNew ? (rts ? 'New return to sender' : 'New unknown package') : exTrackLink(r.tracking)}</div>
         <div class="sp-sub" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:4px">${isNew ? '' : exStatusBadge(r.status)} ${rts && !isNew ? exChanBadge(r.channel) : ''} <span>${rts ? 'Return to sender' : 'Unknown package'}</span></div>
       </div>
-      <button class="sp-x" onclick="exClose()">×</button>
+      <button class="sp-x" aria-label="Close" onclick="exClose()">×</button>
     </div>
+    ${isAdmin && !isNew ? `<div class="turn t-${r.status === 'Pending' ? 'done' : 'confirm'}" style="padding-top:4px"><label><input type="checkbox" id="exf-done" ${r.status === 'Client Done' ? 'checked' : ''} onchange="exSetDone(${Number(r.id)}, this.checked, this)"> This package is resolved</label></div>` : ''}
     <div class="ex-form">
       <div class="sp-section"><div class="sp-label">Package</div>${details}</div>
       ${rts ? '' : `<div class="sp-section"><div class="sp-label">Items in the package</div>${itemsHtml}</div>`}
@@ -2704,12 +2716,39 @@ async function exSave() {
     exRows.sort((a, b) => (EX_ORDER[a.status] ?? 9) - (EX_ORDER[b.status] ?? 9) ||
       new Date(b.created_at) - new Date(a.created_at) || (b.sheet_row ?? 0) - (a.sheet_row ?? 0))
     exCounts()
-    toast(isNew ? 'Entry created' : (saved.status === 'Client Done' ? 'Saved — moved to Archived' : 'Saved'))
+    toast(isNew ? 'Entry created' : (saved.status === 'Client Done' ? 'Saved — resolved' : 'Saved'))
     exClose()
   } catch (e) {
     toast('Could not save: ' + (e.message || e), 'err')
     if (btn) { btn.disabled = false; btn.textContent = isNew ? 'Create' : 'Save' }
   }
+}
+
+function exReplace(row) {
+  const i = exRows.findIndex(x => x.id === row.id)
+  if (i > -1) exRows[i] = row
+}
+
+// GG: tick or untick a package as resolved, from the queue or its panel
+async function exSetDone(id, yes, box) {
+  const cur = exRows.find(x => x.id === id)
+  if (!cur || !isAdmin) return
+  if (box) box.disabled = true
+  if (yes) exBefore[id] = cur.status
+  const status = yes ? 'Client Done' : (exBefore[id] && exBefore[id] !== 'Client Done' ? exBefore[id] : 'GG Done')
+  const { data, error } = await sb.from('receipt_exceptions')
+    .update({ status, updated_at: new Date().toISOString(), updated_by: currentUser?.email ?? '' }).eq('id', id).select().single()
+  if (box) box.disabled = false
+  if (error || !data) {
+    if (box) box.checked = !yes
+    toast('NOT saved: ' + (error?.message ?? 'no row came back'), 'err')
+    return
+  }
+  exReplace(data)
+  const sel = document.getElementById('exf-status'), top = document.getElementById('exf-done')
+  if (exSel === id) { if (sel) sel.value = status; if (top) top.checked = yes }
+  toast(yes ? 'Package is resolved' : 'Package is reopened')
+  exCounts(); exRender()
 }
 
 function exClose() {
