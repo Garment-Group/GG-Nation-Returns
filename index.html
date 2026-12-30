@@ -452,6 +452,31 @@ td{padding:13px}
 .toast.ok{border-left:4px solid #4FC3AE}.toast.warn{border-left:4px solid #F2B84B}.toast.err{border-left:4px solid #FF8A7D}
 input::placeholder,textarea::placeholder{color:#6B7588}
 
+/* ── SHORT DETAIL PANEL ── */
+.sp-body.sum #sp-full{display:none}
+.sp-body:not(.sum) #sp-short,.sp-body:not(.sum) .sp-back.off{display:none}
+.sp-body.sum .sp-back{display:none}
+.sp-back{padding:14px 22px 0}
+.ss{padding:18px 22px;display:flex;flex-direction:column;gap:20px}
+.ss h3{font-size:15px;font-weight:600;margin-bottom:10px}
+.ss-list{display:flex;flex-direction:column;gap:8px}
+.ss-item{display:flex;align-items:center;gap:12px;padding:11px 13px;border-radius:10px;background:#F5F7FA;color:#38445B}
+.ss-item>div:first-child{flex:1;min-width:0}
+.ss-sku{font-family:var(--mono);font-size:13px;color:var(--text);overflow-wrap:anywhere}
+.ss-what{font-size:13px;font-weight:600}
+.ss-qty{font-size:19px;font-weight:600;white-space:nowrap}.ss-qty small{font-size:14px;font-weight:400;color:var(--text2)}
+.ss-item.k-missing{background:#FFF0C7;color:#7A4B00}.ss-item.k-damaged{background:#FFE9E6;color:#8E1B11}.ss-item.k-extra{background:#EBE3FF;color:#5A2BB8}
+.ss-msg{max-width:90%;padding:10px 14px;border-radius:12px;background:#F0F2F6;align-self:flex-end}
+.ss-msg.them{background:#E3E9FF;align-self:flex-start}
+.ss-who{font-size:13px;color:var(--text2)}.ss-who b{font-weight:600;color:var(--text)}
+.ss-txt{font-size:15px;white-space:pre-wrap;overflow-wrap:anywhere}
+.ss-none{font-size:14px;color:var(--text2)}
+.ss-btns{display:flex;flex-wrap:wrap;gap:10px}
+.ss-btns .btn{min-height:46px;justify-content:center;font-size:15px}.ss-btns .btn-accent{flex:1 1 220px;font-weight:600}
+.ss details{font-size:14px}.ss summary{cursor:pointer;color:var(--text2);font-weight:500;min-height:28px}
+.ss dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 16px;margin-top:8px;font-size:13px}
+.ss dt{color:var(--text2)}.ss dd{font-family:var(--mono);overflow-wrap:anywhere}
+
 /* ── WORK QUEUE ── */
 #q-view{display:none;flex-direction:column;gap:16px}
 #app.q-mode #q-view{display:flex}
@@ -969,6 +994,7 @@ async function saveNotes(idx) {
     }
     toast('Notes saved')
     render()
+    spSaved('notes')
   } catch(e) { toast('Could not save notes', 'warn') }
 }
 // ---------------------------------------------------------------------------
@@ -1468,6 +1494,7 @@ async function showDrawer(idx) {
   const panel = document.getElementById('side-panel')
   const body  = document.getElementById('sp-body')
   panel.classList.add('open')
+  body.classList.remove('sum')
   body.innerHTML = `
     <div class="sp-hdr">
       <div><div class="sp-title">${r.referenceNum}</div><div class="sp-sub">${r.customer} · ${fmt(r.arrivalDate)}</div></div>
@@ -1644,6 +1671,9 @@ async function showDrawer(idx) {
       <button class="sp-x" aria-label="Close" onclick="closeDrawer()">×</button>
     </div>
     ${turnBanner(ru)}
+    ${shortPanel(ru)}
+    <div class="sp-back${isAdmin && laneOf(ru) ? '' : ' off'}"><button type="button" class="btn btn-sm" onclick="spSummary()">← Back to summary</button></div>
+    <div id="sp-full">
     <div class="sp-section">
       <div class="sp-grid">
         <div class="sp-field"><span class="dl">PO #</span><span class="dv">${ru.poNum}</span></div>
@@ -1665,9 +1695,16 @@ async function showDrawer(idx) {
       </table>
     </div>
     ${discBannerHtml || ''}
-    ${isAdmin ? flagForm : ''}
-    ${notesSectionHtml}
-    <div class="sp-actions" style="padding:12px 16px"><button class="btn btn-sm" onclick="closeDrawer()">Close</button></div>`
+    <div id="sp-flag">${isAdmin ? flagForm : ''}</div>
+    <div id="sp-notes">${notesSectionHtml}</div>
+    <div class="sp-actions" style="padding:12px 16px"><button class="btn btn-sm" onclick="closeDrawer()">Close</button></div>
+    </div>`
+  spDirty = { flag: false, notes: false }
+  for (const k of ['flag', 'notes']) for (const ev of ['input', 'change'])
+    document.getElementById('sp-' + k)?.addEventListener(ev, () => { spDirty[k] = true })
+  // GG sees the short view first when the return has an issue. Everyone else gets the full panel.
+  body.classList.toggle('sum', isAdmin && !!laneOf(ru))
+  body.scrollTop = 0
 
   // Populate item rows after drawer renders — from saved items if present, else legacy fields
   const itemContainer = document.getElementById('item-rows')
@@ -1853,11 +1890,12 @@ async function saveFlag(idx) {
   }
   toast(primaryType ? `Flag saved — ${primaryType}` : 'Saved — no discrepancy type set')
   updateMetrics(); render()
+  spSaved('flag')
   return true
 }
-async function saveAndNotify(idx) {
+async function saveAndNotify(idx, opts = {}) {
   const r     = activeRec ?? allRecords[idx] ?? records[idx]
-  if (!await saveFlag(idx)) return   // never email the client about a flag that did not save
+  if (!opts.saved && !await saveFlag(idx)) return   // never email the client about a flag that did not save
   const f     = getFlag(r)
   const type  = f.discrepancy_type || 'Discrepancy'
   const req943= f.request_943
@@ -1868,7 +1906,8 @@ async function saveAndNotify(idx) {
     .map(c => c.email).join('; ')
 
   // Build email subject
-  const subject = `Return Discrepancy — ${r.referenceNum} | ${type}`
+  const reminder = !!opts.reminder
+  const subject = `${reminder ? 'Reminder: ' : ''}Return Discrepancy — ${r.referenceNum} | ${type}`
 
   // Build email body
   const notifyItems = normItems(f)
@@ -1895,7 +1934,9 @@ async function saveAndNotify(idx) {
   const lines = [
     `Hi,`,
     ``,
-    `We found a discrepancy while processing this return at Southkey Logistics. Please review the details below and take action where needed.`,
+    reminder
+      ? `This is a reminder about a return at Southkey Logistics that is still waiting for your answer. Please review the details below and tell us what to do.`
+      : `We found a discrepancy while processing this return at Southkey Logistics. Please review the details below and take action where needed.`,
     ``,
     `WHAT HAPPENED`,
     `${discSummary}`,
@@ -1916,7 +1957,7 @@ async function saveAndNotify(idx) {
     `Southkey Logistics — Returns & Receiving Team`,
   ]
 
-  reviewOpen(r, { to: toEmails, subject, body: lines.join('\n'), type, req943 })
+  reviewOpen(r, { to: toEmails, subject, body: lines.join('\n'), type, req943, reminder })
 }
 
 // ─── WORK QUEUE (GG only) ─────────────────────────────────────────────────────
@@ -1957,7 +1998,7 @@ function nextStep(r) {
   if (lane === 'done')    return 'Nothing left to do'
   if (lane === 'nation')  return get943(r) ? 'Nation to send a corrected 943' : 'Nation to answer'
   if (qAnswered(r))       return nc.new_rma_num ? `Receive on RMA ${nc.new_rma_num}` : "Act on Nation's answer"
-  return 'Send to Nation'
+  return getFlag(r).discrepancy_type ? 'Send to Nation' : 'Add the issue type, then send'
 }
 
 function qIssueLine(r) {
@@ -1982,7 +2023,7 @@ function qRows() {
     if (!lane) return
     const f = getFlag(r), ng = getNoteGG(r), nc = getNoteCl(r), type = f.discrepancy_type || '943'
     rows.push({ kind: 'r', id: r.receiverId, lane, type, req943: !!f.request_943, ref: r.referenceNum,
-      sub: r.receiptAdviceNum ? `RMA ${r.receiptAdviceNum}` : `PO ${r.poNum ?? '—'}`, line: qIssueLine(r), next: nextStep(r), age: qDays(r.arrivalDate),
+      sub: r.receiptAdviceNum ? `RMA ${r.receiptAdviceNum}` : `PO ${r.poNum ?? '—'}`, line: qIssueLine(r), next: nextStep(r), asked: lane === 'nation' ? askedAgo(r) : '', age: qDays(r.arrivalDate),
       hay: [r.referenceNum, r.poNum, r.receiptAdviceNum, r.trackingNum, r.transactionNum, (r.skus ?? []).join(' '), normItems(f).map(i => `${i.sku} ${i.upc}`).join(' '),
             f.extra_sku, f.notes, ng.gg_notes, ng.yane_notes, ng.action_to_take, nc.emily_notes, nc.new_rma_num] })
   })
@@ -2014,6 +2055,12 @@ function renderQueue() {
   document.getElementById('vt-QUEUE').textContent = count('gg') || ''
   const old = document.getElementById('turn-banner')
   if (old && activeRec) old.outerHTML = turnBanner(activeRec)
+  const sum = document.getElementById('sp-short')
+  if (sum && activeRec) {
+    const more = sum.querySelector('details')?.open
+    sum.outerHTML = shortPanel(activeRec)
+    if (more) document.querySelector('#sp-short details')?.setAttribute('open', '')
+  }
   if (exTab !== 'QUEUE') return
   const q = document.getElementById('q-q').value.trim()
   document.getElementById('q-lanes').innerHTML = Object.entries(Q_LANES).map(([k, l]) =>
@@ -2037,7 +2084,7 @@ function renderQueue() {
         <td><span class="badge ${Q_CHIP[x.type] ?? 'b-open'}">${esc(Q_NAME[x.type] ?? x.type)}</span>${x.req943 && x.type !== '943' ? ' <span class="badge b-943">943</span>' : ''}<div class="q-line">${esc(x.line.length > 140 ? x.line.slice(0, 140) + '…' : x.line)}</div></td>
         <td>${x.lane === 'confirm'
           ? `<label class="q-tick" onclick="event.stopPropagation()"><input type="checkbox" onchange="setResolved(${Number(x.id)}, true, this)"> Resolved</label>`
-          : `<div class="q-next">${esc(x.next)}</div>${q ? `<div class="q-sub">${Q_LANES[x.lane].label}</div>` : ''}`}</td>
+          : `<div class="q-next">${esc(x.next)}</div>${x.asked ? `<div class="q-sub">Asked ${x.asked}</div>` : ''}${q ? `<div class="q-sub">${Q_LANES[x.lane].label}</div>` : ''}`}</td>
         <td style="text-align:right" class="${x.age >= 5 && x.lane !== 'done' && x.lane !== 'confirm' ? 'q-old' : ''}">${x.age == null ? '—' : x.age + 'd'}</td></tr>`
     }).join('')}</tbody></table>`
   }
@@ -2073,8 +2120,71 @@ function turnBanner(r) {
   if (!lane) return '<div id="turn-banner"></div>'
   const box = lane === 'confirm' || lane === 'done'
   const canTick = box && r._closedInExtensiv
-  return `<div id="turn-banner" class="turn t-${lane}"><strong>${Q_LANES[lane].turn}</strong>${box ? '' : `<br><span>${esc(nextStep(r))}</span>`}${
+  return `<div id="turn-banner" class="turn t-${lane}"><strong>${Q_LANES[lane].turn}</strong>${box ? '' : `<br><span>${esc(nextStep(r))}${lane === 'nation' && askedAgo(r) ? `. Asked ${askedAgo(r)}` : ''}</span>`}${
     canTick ? `<label><input type="checkbox" ${lane === 'done' ? 'checked' : ''} onchange="setResolved(${Number(r.receiverId)}, this.checked, this)"> This issue is resolved</label>` : ''}</div>`
+}
+
+// ─── SHORT DETAIL PANEL (GG, returns with an issue) ───────────────────────────
+let spDirty = { flag: false, notes: false }
+
+function askedAgo(r) {
+  const at = getFlag(r).notified_at
+  if (!at) return ''
+  const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate())
+  const n = Math.round((day(new Date()) - day(new Date(at))) / 864e5)
+  return n <= 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`
+}
+
+function shortPanel(r) {
+  const lane = isAdmin ? laneOf(r) : null
+  if (!lane) return '<div id="sp-short"></div>'
+  const f = getFlag(r), ng = getNoteGG(r), nc = getNoteCl(r)
+  let items = normItems(f)
+  if (!items.length && f.discrepancy_type)
+    items = [{ sku: f.extra_sku, condition: f.discrepancy_type, expQty: f.expected_qty, rcvQty: f.received_qty }]
+  const KIND = { 'Missing item': ['k-missing', 'Not in the box'], 'Damaged': ['k-damaged', 'Arrived damaged'], 'Extra item': ['k-extra', 'Not on the RMA'], 'Wrong item': ['k-extra', 'Does not match the RMA'] }
+  const card = (cls, sku, what, got, exp) => `<div class="ss-item ${cls}"><div><div class="ss-sku">${esc(sku || 'No SKU')}</div><div class="ss-what">${esc(what)}</div></div><div class="ss-qty">${esc(got ?? '?')}${exp === undefined ? '' : ` <small>of ${esc(exp ?? '?')}</small>`}</div></div>`
+  const seen = new Set(items.map(i => i.sku))
+  const cards = items.map(i => { const k = KIND[i.condition] ?? ['', 'Has an issue']; return card(k[0], i.sku, k[1] + (i.note ? `. ${i.note}` : ''), i.rcvQty, i.expQty) }).join('') +
+    (r.lines ?? []).filter(l => !seen.has(l.sku)).map(l => card('', l.sku, 'No issue', l.qty)).join('')
+
+  const msg = (cls, who, when, text) => text ? `<div class="ss-msg ${cls}"><div class="ss-who"><b>${esc(who)}</b>${when ? ` ${fmt(when)}` : ''}</div><div class="ss-txt">${esc(text)}</div></div>` : ''
+  const answer = [nc.emily_notes, nc.new_rma_num ? `New RMA: ${nc.new_rma_num}` : ''].filter(Boolean).join('\n')
+  const notes = msg('', 'Issue notes', '', f.notes) + msg('', 'GG', ng.updated_at, ng.gg_notes) + msg('', 'Action to take', '', ng.action_to_take) +
+    msg('', 'Yane', '', ng.yane_notes) + msg('them', 'Nation', nc.updated_at, answer)
+
+  const typed = !!f.discrepancy_type
+  const main = !typed || lane === 'confirm' || lane === 'done' ? ''
+    : lane === 'nation' ? '<button type="button" class="btn btn-accent" onclick="saveAndNotify(activeIdx, { saved: true, reminder: true })">Send a reminder</button>'
+    : qAnswered(r) ? '<button type="button" class="btn" onclick="saveAndNotify(activeIdx, { saved: true })">Message Nation again</button>'
+    : '<button type="button" class="btn btn-accent" onclick="saveAndNotify(activeIdx, { saved: true })">Review message to Nation</button>'
+  const row = (k, v) => `<dt>${k}</dt><dd>${esc(v || '—')}</dd>`
+  return `<div id="sp-short" class="ss">
+    ${cards ? `<div><h3>Received and expected</h3><div class="ss-list">${cards}</div></div>` : ''}
+    <div><h3>Notes</h3><div class="ss-list">${notes || '<div class="ss-none">No notes yet.</div>'}</div></div>
+    <div class="ss-btns">${main}<button type="button" class="btn" onclick="spEdit()">Edit issue or notes</button></div>
+    <details><summary>Receipt details</summary><dl>${row('PO #', r.poNum)}${row('RMA', r.receiptAdviceNum)}${row('Transaction', String(r.transactionNum ?? ''))}${row('Tracking', r.trackingNum)}${row('On hold', r.onHold ? 'Yes' : 'No')}</dl></details>
+  </div>`
+}
+
+function spEdit() { const b = document.getElementById('sp-body'); b.classList.remove('sum'); b.scrollTop = 0 }
+
+function spSummary() {
+  if ((spDirty.flag || spDirty.notes) && !confirm('Go back without saving your changes?')) return
+  const i = allRecords.findIndex(x => x.receiverId === activeRec?.receiverId)
+  if (i < 0) { document.getElementById('sp-body').classList.add('sum'); return }
+  closeDrawer(); showDrawer(i); renderQueue()     // reopen so unsaved edits do not linger in the form
+}
+
+// After a save, show the summary again unless the other half of the form still has unsaved edits
+function spSaved(part) {
+  spDirty[part] = false
+  if (!isAdmin || !activeRec || !laneOf(activeRec)) return
+  document.querySelector('.sp-back')?.classList.remove('off')
+  const other = part === 'flag' ? 'notes' : 'flag'
+  if (spDirty[other]) { toast(other === 'notes' ? 'Your notes are not saved yet' : 'Your issue changes are not saved yet', 'warn'); return }
+  const b = document.getElementById('sp-body')
+  b.classList.add('sum'); b.scrollTop = 0
 }
 
 async function setResolved(receiverId, yes, box) {
@@ -2116,7 +2226,9 @@ async function resolveListed() {
 let reviewing = null
 
 function reviewOpen(r, m) {
-  reviewing = { r, type: m.type, req943: m.req943 }
+  reviewing = { r, type: m.type, req943: m.req943, reminder: m.reminder }
+  document.getElementById('rv-h').textContent = m.reminder ? 'Send a reminder to Nation' : 'Review before it goes to Nation'
+  document.getElementById('rv-send').textContent = m.reminder ? 'Send reminder' : 'Send to Nation'
   document.getElementById('rv-sub').textContent = `${r.referenceNum} · ${m.type}. The flag is saved.`
   document.getElementById('rv-to').value   = m.to
   document.getElementById('rv-subj').value = m.subject
@@ -2153,7 +2265,7 @@ async function notifyCall(qs, body) {
 async function reviewPreview() {
   const mine = reviewing
   let p
-  try { p = await notifyCall('?preview=1', { receiverId: mine.r.receiverId }) }
+  try { p = await notifyCall('?preview=1', { receiverId: mine.r.receiverId, reminder: mine.reminder }) }
   catch(e) { p = { ok: false, error: e.message || String(e) } }
   if (reviewing !== mine) return   // closed, or another return was opened
   if (!p.ok || !p.data.ready) {
@@ -2176,6 +2288,8 @@ async function reviewPreview() {
   document.getElementById('rv-frame').srcdoc = p.data.html
   document.getElementById('rv-alt').hidden = true
   reviewMode('rv-auto')
+  if (mine.reminder && !p.data.reminder)
+    document.getElementById('rv-err').textContent = 'This will send the original notice, not a reminder. Update notify-discrepancy in Supabase to send reminders.'
 }
 
 function reviewCopyMe() {
@@ -2201,7 +2315,7 @@ async function reviewSend() {
   btn.disabled = true
   btn.textContent = 'Sending…'
   let p, unsure = false
-  try { p = await notifyCall('', { receiverId: r.receiverId, to: autoRecipients(), cc: autoRecipients('rv-a-cc'), remember: document.getElementById('rv-keep').checked }) }
+  try { p = await notifyCall('', { receiverId: r.receiverId, reminder: mine.reminder, to: autoRecipients(), cc: autoRecipients('rv-a-cc'), remember: document.getElementById('rv-keep').checked }) }
   catch(e) { p = { ok: false, error: e.message || String(e) }; unsure = true }
   btn.disabled = false
   btn.textContent = label
@@ -2218,7 +2332,7 @@ async function reviewSend() {
   if (activeRec?.receiverId === r.receiverId) closeDrawer()
   updateMetrics(); render()
   if (p.data.remembered) loadContacts().catch(e => console.warn('contacts:', e))
-  if (p.data.statusUpdated) toast(`Sent to Nation: ${r.referenceNum}`)
+  if (p.data.statusUpdated) toast(`${p.data.reminder ? 'Reminder sent' : 'Sent to Nation'}: ${r.referenceNum}`)
   else toast(`${r.referenceNum} was sent, but its status did not save. Set it to Notified by hand.`, 'warn')
   prependLog(`${esc(r.referenceNum)} — ${mine.type} · emailed to ${esc(p.data.to.join(', '))}`, false)
 }
