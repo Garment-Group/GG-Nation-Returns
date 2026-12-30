@@ -352,7 +352,10 @@ input::placeholder,textarea::placeholder{color:var(--text3)}
 .rv-mode{display:flex;flex-direction:column;gap:14px}
 .rv-meta{display:grid;grid-template-columns:64px minmax(0,1fr);gap:5px 12px;font-size:14px}
 .rv-meta dt{color:var(--text2)}.rv-meta dd{overflow-wrap:anywhere}
-#rv-frame{width:100%;height:min(430px,48vh);border:1px solid var(--border);border-radius:11px;background:#EDF0F4}
+#rv .rv-f input[type=text]::placeholder{color:#6B7588}
+.rv-sugg{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.rv-sugg:empty{display:none}
+#rv-frame{width:100%;height:min(320px,34vh);border:1px solid var(--border);border-radius:11px;background:#EDF0F4}
 .rv-why{font-size:13px;color:var(--text2)}
 </style>
 </head>
@@ -554,7 +557,16 @@ input::placeholder,textarea::placeholder{color:var(--text3)}
     <div><div class="rv-h" id="rv-h">Review before it goes to Nation</div><div class="rv-sub" id="rv-sub"></div></div>
     <div class="rv-mode" id="rv-load"><div class="progress-track"><div class="progress-bar"></div></div><div class="rv-why">Preparing the email…</div></div>
     <div class="rv-mode" id="rv-auto" hidden>
-      <dl class="rv-meta"><dt>To</dt><dd id="rv-a-to"></dd><dt>Copy</dt><dd id="rv-a-cc"></dd><dt>Subject</dt><dd id="rv-a-subj"></dd></dl>
+      <div>
+        <label class="rv-f">To<input type="text" id="rv-a-to" autocomplete="off" placeholder="name@nation.la"></label>
+        <div class="rv-sugg" id="rv-sugg"></div>
+        <label class="checkbox-row"><input type="checkbox" id="rv-keep"> Use this list next time</label>
+      </div>
+      <div>
+        <label class="rv-f">Copy (optional)<input type="text" id="rv-a-cc" autocomplete="off"></label>
+        <div class="rv-sugg"><button type="button" class="btn btn-sm" id="rv-ccme" onclick="reviewCopyMe()">+ Copy me</button></div>
+      </div>
+      <dl class="rv-meta"><dt>Replies</dt><dd id="rv-a-reply"></dd><dt>Subject</dt><dd id="rv-a-subj"></dd></dl>
       <iframe id="rv-frame" title="Email preview" sandbox=""></iframe>
     </div>
     <div class="rv-mode" id="rv-manual" hidden>
@@ -1787,16 +1799,40 @@ async function reviewPreview() {
     reviewManual(`Automatic sending isn't available (${p.error || 'the Resend key is not set in Supabase'}). You can send this one from Outlook.`)
     return
   }
-  document.getElementById('rv-a-to').textContent   = p.data.to.join(', ')
-  document.getElementById('rv-a-cc').textContent   = p.data.cc.join(', ')
+  document.getElementById('rv-a-to').value     = p.data.to.join(', ')
+  document.getElementById('rv-keep').checked   = !p.data.hasSaved
+  const sugg = document.getElementById('rv-sugg')
+  sugg.replaceChildren(...(p.data.suggest ?? []).map(e => {
+    const b = document.createElement('button')
+    b.type = 'button'; b.className = 'btn btn-sm'; b.textContent = `+ ${e}`
+    b.onclick = () => { document.getElementById('rv-a-to').value = [...autoRecipients(), e].join(', '); b.remove() }
+    return b
+  }))
+  document.getElementById('rv-a-cc').value     = ''
+  document.getElementById('rv-ccme').hidden    = false
+  document.getElementById('rv-a-reply').textContent = p.data.replyTo ?? ''
   document.getElementById('rv-a-subj').textContent = p.data.subject
   document.getElementById('rv-frame').srcdoc = p.data.html
   document.getElementById('rv-alt').hidden = true
   reviewMode('rv-auto')
 }
 
+function reviewCopyMe() {
+  document.getElementById('rv-a-cc').value = [...new Set([...autoRecipients('rv-a-cc'), currentUser.email.toLowerCase()])].join(', ')
+  document.getElementById('rv-ccme').hidden = true
+}
+
+function autoRecipients(id = 'rv-a-to') {
+  return [...new Set(document.getElementById(id).value.toLowerCase().split(/[;,\s]+/).filter(Boolean))]
+}
+
 async function reviewSend(test) {
   if (!reviewing) return
+  if (!test && !autoRecipients().length) {
+    document.getElementById('rv-err').textContent = 'Enter at least one Nation email address.'
+    document.getElementById('rv-a-to').focus()
+    return
+  }
   const mine = reviewing, r = mine.r
   const err  = document.getElementById('rv-err')
   const send = document.getElementById('rv-send'), tst = document.getElementById('rv-test')
@@ -1805,13 +1841,13 @@ async function reviewSend(test) {
   const btn = test ? tst : send, label = btn.textContent
   btn.textContent = 'Sending…'
   let p, unsure = false
-  try { p = await notifyCall('', { receiverId: r.receiverId, ...(test ? { testTo: currentUser.email } : {}) }) }
+  try { p = await notifyCall('', { receiverId: r.receiverId, ...(test ? { testTo: currentUser.email } : { to: autoRecipients(), cc: autoRecipients('rv-a-cc'), remember: document.getElementById('rv-keep').checked }) }) }
   catch(e) { p = { ok: false, error: e.message || String(e) }; unsure = true }
   send.disabled = tst.disabled = false
   btn.textContent = label
   if (!p.ok || !p.data.sent) {
     const msg = unsure
-      ? `Could not confirm that ${r.referenceNum} was sent. Check your inbox for the copy before you try again.`
+      ? `Could not confirm that ${r.referenceNum} was sent. Check Emails in Resend before you try again.`
       : `NOT sent: ${p.error || 'unknown error'}`
     if (reviewing === mine) { err.textContent = msg; document.getElementById('rv-alt').hidden = false }
     else toast(msg, 'err')
@@ -1822,6 +1858,7 @@ async function reviewSend(test) {
   if (reviewing === mine) reviewClose()
   if (activeRec?.receiverId === r.receiverId) closeDrawer()
   updateMetrics(); render()
+  if (p.data.remembered) loadContacts().catch(e => console.warn('contacts:', e))
   if (p.data.statusUpdated) toast(`Sent to Nation: ${r.referenceNum}`)
   else toast(`${r.referenceNum} was sent, but its status did not save. Set it to Notified by hand.`, 'warn')
   prependLog(`${esc(r.referenceNum)} — ${mine.type} · emailed to ${esc(p.data.to.join(', '))}`, false)
